@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Cross-origin isolation probe</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                --ok: #1b7f3b;
+                --bad: #b3261e;
+                --muted: #6b7280;
+            }
+            body {
+                font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+                margin: 0 auto;
+                padding: 24px 16px 64px;
+                max-width: 44rem;
+                line-height: 1.5;
+            }
+            h1 {
+                font-size: 1.25rem;
+            }
+            table {
+                width: 100%;
+                border-collapse: collapse;
+                margin: 16px 0;
+            }
+            th,
+            td {
+                text-align: left;
+                padding: 6px 8px;
+                border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+                vertical-align: top;
+            }
+            th {
+                width: 42%;
+                font-weight: 600;
+            }
+            code {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.9em;
+            }
+            .ok {
+                color: var(--ok);
+                font-weight: 700;
+            }
+            .bad {
+                color: var(--bad);
+                font-weight: 700;
+            }
+            .verdict {
+                padding: 12px 16px;
+                border-radius: 8px;
+                border: 2px solid currentColor;
+                font-weight: 700;
+                margin: 16px 0;
+            }
+            .muted {
+                color: var(--muted);
+                font-size: 0.9rem;
+            }
+            button {
+                padding: 8px 16px;
+                font-size: 0.95rem;
+                margin-right: 8px;
+                cursor: pointer;
+            }
+            #log {
+                white-space: pre-wrap;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+                background: color-mix(in srgb, currentColor 6%, transparent);
+                padding: 12px;
+                border-radius: 6px;
+            }
+        </style>
+        <script src="./coi.js"></script>
+    </head>
+    <body>
+        <h1>Cross-origin isolation probe</h1>
+        <p class="muted">
+            Checks whether a service worker can make this origin cross-origin isolated, which is
+            what <code>SharedArrayBuffer</code> and multi-threaded WebAssembly require. Deploy to a
+            real <code>*.github.io</code> URL — <code>localhost</code> is isolated under different
+            rules and will not reproduce host behaviour.
+        </p>
+
+        <div id="verdict" class="verdict">Running…</div>
+
+        <table>
+            <tbody id="results"></tbody>
+        </table>
+
+        <p>
+            <button id="reload">Reload</button>
+            <button id="reset">Reset counters &amp; unregister</button>
+        </p>
+
+        <h2 style="font-size: 1rem">Notes</h2>
+        <div id="log"></div>
+
+        <script type="module">
+            // Document-load counter. Persisted rather than session-scoped so the second and
+            // third loads can be told apart after the tab is closed, which is the shape of the
+            // Chromium-only bug where load 2 fails and load 3 onward succeeds.
+            const LOADS_KEY = "coi-probe-loads";
+            const loads = Number(localStorage.getItem(LOADS_KEY) ?? "0") + 1;
+            localStorage.setItem(LOADS_KEY, String(loads));
+
+            // Increments once per script execution within a single document. Anything above 1
+            // means the page body ran twice for one navigation.
+            globalThis.__coiExec = (globalThis.__coiExec ?? 0) + 1;
+
+            const sharedArrayBufferWorks = () => {
+                try {
+                    return new SharedArrayBuffer(1024).byteLength === 1024;
+                } catch (error) {
+                    return String(error);
+                }
+            };
+
+            const sharedMemoryWorks = () => {
+                try {
+                    // The actual thing a threaded .NET runtime needs, and a stricter test than
+                    // SharedArrayBuffer alone.
+                    const memory = new WebAssembly.Memory({
+                        initial: 1,
+                        maximum: 2,
+                        shared: true,
+                    });
+                    return memory.buffer instanceof SharedArrayBuffer;
+                } catch (error) {
+                    return String(error);
+                }
+            };
+
+            const render = () => {
+                const coi = globalThis.coiState ?? {};
+                const isolated = globalThis.crossOriginIsolated === true;
+                const sab = sharedArrayBufferWorks();
+                const mem = sharedMemoryWorks();
+
+                const rows = [
+                    ["Document load #", loads],
+                    ["Script executions this document", globalThis.__coiExec],
+                    ["crossOriginIsolated", isolated],
+                    ["typeof SharedArrayBuffer", typeof SharedArrayBuffer],
+                    ["new SharedArrayBuffer(1024)", sab],
+                    ["shared WebAssembly.Memory", mem],
+                    ["Service worker supported", coi.hasServiceWorker],
+                    ["Controlled by a worker", Boolean(navigator.serviceWorker?.controller)],
+                    ["Isolated before coi.js ran", coi.isolated],
+                    ["Reload already used this session", coi.reloadedThisSession],
+                    ["coi.js action", coi.action ?? "(pending)"],
+                    ["coi.js error", coi.error ?? "none"],
+                    ["User agent", navigator.userAgent],
+                ];
+
+                document.getElementById("results").innerHTML = rows
+                    .map(([label, value]) => {
+                        const text = String(value);
+                        const cls =
+                            value === true
+                                ? "ok"
+                                : value === false || text.startsWith("Error") ||
+                                    text.includes("not defined")
+                                  ? "bad"
+                                  : "";
+                        return `<tr><th>${label}</th><td class="${cls}"><code>${text.replace(/</g, "&lt;")}</code></td></tr>`;
+                    })
+                    .join("");
+
+                const verdict = document.getElementById("verdict");
+                const pass = isolated && mem === true;
+                verdict.textContent = pass
+                    ? `PASS — isolated, shared memory available (load #${loads})`
+                    : `FAIL — not isolated (load #${loads}, coi.js: ${coi.action ?? "pending"})`;
+                verdict.className = `verdict ${pass ? "ok" : "bad"}`;
+
+                document.getElementById("log").textContent = [
+                    `Record the verdict for load #1, #2, #3 and #4 separately.`,
+                    `A FAIL on load #2 that recovers by #3 is the known Chromium-only pattern`,
+                    `(coi-serviceworker issue #31).`,
+                    ``,
+                    `"Script executions this document" above 1 is the double-execution bug`,
+                    `(issue #14).`,
+                    ``,
+                    `If the page reloads endlessly, the reload guard failed — that is the`,
+                    `condition this fork exists to prevent.`,
+                ].join("\n");
+            };
+
+            globalThis.addEventListener("coi-state", render);
+            render();
+
+            document.getElementById("reload").addEventListener("click", () => {
+                globalThis.location.reload();
+            });
+
+            document.getElementById("reset").addEventListener("click", async () => {
+                localStorage.removeItem(LOADS_KEY);
+                sessionStorage.clear();
+                const registrations =
+                    (await navigator.serviceWorker?.getRegistrations()) ?? [];
+                await Promise.all(registrations.map((r) => r.unregister()));
+                globalThis.location.reload();
+            });
+        </script>
+    </body>
+</html>
