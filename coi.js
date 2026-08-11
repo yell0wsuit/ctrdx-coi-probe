@@ -9,11 +9,30 @@
 // Derived from coi-serviceworker by Guido Zuidhof (MIT).
 
 (() => {
+    const LOADS_KEY = "coi-probe-loads";
     const RELOAD_FLAG = "coi-probe-reloaded";
+    const RESET_PARAMETER = "coi-probe-reset";
 
-    // Recorded before anything else so the probe page can tell a genuine second visit
-    // apart from the automatic reload this script performs.
+    // Remove the reset marker before registration can trigger the bootstrap reload. The
+    // retiring worker uses it only for the navigation that must escape its control.
+    const documentUrl = new URL(globalThis.location.href);
+    const resetting = documentUrl.searchParams.has(RESET_PARAMETER);
+    if (resetting) {
+        documentUrl.searchParams.delete(RESET_PARAMETER);
+        globalThis.history.replaceState(null, "", documentUrl);
+
+        // A COOP browsing-context-group switch can restore the sessionStorage snapshot
+        // from before resetCoiProbe removed this flag. The URL marker is authoritative.
+        sessionStorage.removeItem(RELOAD_FLAG);
+    }
+
+    // Count synchronously: Chromium can install, claim, and reload before deferred body
+    // scripts run, but every document executes this blocking head script.
+    const documentLoad = Number(localStorage.getItem(LOADS_KEY) ?? "0") + 1;
+    localStorage.setItem(LOADS_KEY, String(documentLoad));
+
     const state = {
+        documentLoad,
         isolated: globalThis.crossOriginIsolated === true,
         hasServiceWorker: "serviceWorker" in navigator,
         controlled: Boolean(navigator.serviceWorker?.controller),
@@ -22,6 +41,21 @@
         error: null,
     };
     globalThis.coiState = state;
+
+    globalThis.resetCoiProbe = async () => {
+        localStorage.removeItem(LOADS_KEY);
+        sessionStorage.removeItem(RELOAD_FLAG);
+
+        const registrations = (await navigator.serviceWorker?.getRegistrations()) ?? [];
+        await Promise.all(registrations.map((registration) => registration.unregister()));
+
+        // Chromium lets an unregistered worker control its existing client until that
+        // client unloads. Ask that retiring worker to pass one navigation through without
+        // isolation headers, producing a genuinely uncontrolled bootstrap document.
+        const resetUrl = new URL(globalThis.location.href);
+        resetUrl.searchParams.set(RESET_PARAMETER, "1");
+        globalThis.location.replace(resetUrl);
+    };
 
     const report = () => globalThis.dispatchEvent(new CustomEvent("coi-state"));
 

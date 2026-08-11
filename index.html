@@ -101,13 +101,6 @@
         <div id="log"></div>
 
         <script type="module">
-            // Document-load counter. Persisted rather than session-scoped so the second and
-            // third loads can be told apart after the tab is closed, which is the shape of the
-            // Chromium-only bug where load 2 fails and load 3 onward succeeds.
-            const LOADS_KEY = "coi-probe-loads";
-            const loads = Number(localStorage.getItem(LOADS_KEY) ?? "0") + 1;
-            localStorage.setItem(LOADS_KEY, String(loads));
-
             // Increments once per script execution within a single document. Anything above 1
             // means the page body ran twice for one navigation.
             globalThis.__coiExec = (globalThis.__coiExec ?? 0) + 1;
@@ -137,6 +130,7 @@
 
             const render = () => {
                 const coi = globalThis.coiState ?? {};
+                const loads = coi.documentLoad ?? "unknown";
                 const isolated = globalThis.crossOriginIsolated === true;
                 const sab = sharedArrayBufferWorks();
                 const mem = sharedMemoryWorks();
@@ -199,12 +193,7 @@
             });
 
             document.getElementById("reset").addEventListener("click", async () => {
-                localStorage.removeItem(LOADS_KEY);
-                sessionStorage.clear();
-                const registrations =
-                    (await navigator.serviceWorker?.getRegistrations()) ?? [];
-                await Promise.all(registrations.map((r) => r.unregister()));
-                globalThis.location.reload();
+                await globalThis.resetCoiProbe();
             });
         </script>
     </body>

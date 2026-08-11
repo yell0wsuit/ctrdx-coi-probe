@@ -25,6 +25,16 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
     const request = event.request;
 
+    // unregister() does not stop a worker from controlling its current client. The probe's
+    // reset flow uses one unmodified navigation to leave that retiring controller behind.
+    if (
+        request.mode === "navigate" &&
+        new URL(request.url).searchParams.has("coi-probe-reset")
+    ) {
+        event.respondWith(fetch(request));
+        return;
+    }
+
     // Chrome issues range requests with this cache mode during media playback, and a
     // service worker is not permitted to respond to them. Passing them through untouched
     // is required; responding throws.
