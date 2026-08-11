@@ -58,6 +58,18 @@
     };
 
     const report = () => globalThis.dispatchEvent(new CustomEvent("coi-state"));
+    let reloadRequested = false;
+    const reloadForIsolation = () => {
+        if (reloadRequested) {
+            return;
+        }
+
+        reloadRequested = true;
+        sessionStorage.setItem(RELOAD_FLAG, "1");
+        state.action = "reloading";
+        report();
+        globalThis.location.replace(globalThis.location.href);
+    };
 
     if (state.isolated) {
         state.action = "already-isolated";
@@ -89,17 +101,13 @@
 
             // controllerchange fires once the worker takes control of this client, which
             // is the earliest point at which a reload would be served with the headers.
-            navigator.serviceWorker.addEventListener("controllerchange", () => {
-                sessionStorage.setItem(RELOAD_FLAG, "1");
-                globalThis.location.reload();
-            });
+            navigator.serviceWorker.addEventListener("controllerchange", reloadForIsolation);
 
             // An already-active worker from a previous visit never fires
             // controllerchange, so reload directly instead of waiting for an event that
             // will not arrive.
             if (registration.active && !navigator.serviceWorker.controller) {
-                sessionStorage.setItem(RELOAD_FLAG, "1");
-                globalThis.location.reload();
+                reloadForIsolation();
             }
         })
         .catch((error) => {
